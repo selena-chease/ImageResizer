@@ -1,0 +1,33 @@
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.Spotlight-V100
+.Trashes
+
+# Build artifacts
+.build/
+*.app/
+*.iconset/
+
+# Swift / Xcode
+.swiftpm/
+DerivedData/
+*.dSYM/
+*.dSYM.zip
+xcuserdata/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+
+# Editors / IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
