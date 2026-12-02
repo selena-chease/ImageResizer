@@ -37,7 +37,7 @@ struct ScriptEvent: Decodable {
 final class ResizerViewModel: ObservableObject {
     static let shared = ResizerViewModel()
 
-    @AppStorage("maxSizeText") var maxSizeText: String = "1376"
+    @AppStorage("maxSizeText") var maxSizeText: String = ""
     @AppStorage("targetSizeText") var targetSizeText: String = "1376"
     @AppStorage("showSkipped") var showSkipped: Bool = true
 
@@ -68,8 +68,13 @@ final class ResizerViewModel: ObservableObject {
         return value
     }
 
+    var isMaxSizeValid: Bool {
+        let trimmed = maxSizeText.trimmingCharacters(in: .whitespaces)
+        return trimmed.isEmpty || maxSize != nil
+    }
+
     var hasValidSizes: Bool {
-        maxSize != nil && targetSize != nil
+        isMaxSizeValid && targetSize != nil
     }
 
     var filteredLogs: [LogEntry] {
@@ -131,8 +136,8 @@ final class ResizerViewModel: ObservableObject {
             errorBanner = "A resize job is already running. Wait for it to finish or cancel it first."
             return
         }
-        guard let maxPx = maxSize, let targetPx = targetSize else {
-            errorBanner = "Please enter valid positive pixel values for Max Size and Target Size."
+        guard isMaxSizeValid, let targetPx = targetSize else {
+            errorBanner = "Please enter a valid positive pixel value for Target Size (and Max Size, if set)."
             return
         }
         guard let scriptPath = resolveScriptPath() else {
@@ -158,13 +163,16 @@ final class ResizerViewModel: ObservableObject {
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: pythonPath)
-        process.arguments = [
+        var scriptArgs = [
             "-u",
             scriptPath,
-            "--max-size", String(maxPx),
             "--target-size", String(targetPx),
             "--json"
-        ] + filePaths
+        ]
+        if let maxPx = maxSize {
+            scriptArgs.insert(contentsOf: ["--max-size", String(maxPx)], at: 2)
+        }
+        process.arguments = scriptArgs + filePaths
 
         var env = ProcessInfo.processInfo.environment
         let extraPaths = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
@@ -498,13 +506,15 @@ struct ContentView: View {
         HStack(spacing: 14) {
             sizeInputCard(
                 title: "Max Size",
-                subtitle: "Resize if W or H exceeds",
+                subtitle: "Optional · resize if W or H exceeds",
+                placeholder: "Optional",
                 text: $vm.maxSizeText,
-                isValid: vm.maxSize != nil
+                isValid: vm.isMaxSizeValid
             )
             sizeInputCard(
                 title: "Target Size",
                 subtitle: "Fit within bounding box",
+                placeholder: "1376",
                 text: $vm.targetSizeText,
                 isValid: vm.targetSize != nil
             )
@@ -515,6 +525,7 @@ struct ContentView: View {
     private func sizeInputCard(
         title: String,
         subtitle: String,
+        placeholder: String,
         text: Binding<String>,
         isValid: Bool
     ) -> some View {
@@ -525,7 +536,7 @@ struct ContentView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             HStack(spacing: 6) {
-                TextField("1376", text: text)
+                TextField(placeholder, text: text)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(.body, design: .monospaced))
                     .onChange(of: text.wrappedValue) { _, newValue in

@@ -100,15 +100,17 @@ def collect_images(targets):
 
 def main():
     parser = argparse.ArgumentParser(description="Resize large images in-place using ImageMagick.")
-    parser.add_argument("--max-size", type=int, default=1376, help="Maximum allowed width or height in px")
+    parser.add_argument("--max-size", type=int, default=None, help="Optional maximum allowed width or height in px (defaults to --target-size)")
     parser.add_argument("--target-size", type=int, default=1376, help="Target bounding box size in px")
     parser.add_argument("--json", action="store_true", help="Emit JSON-lines progress events")
     parser.add_argument("paths", nargs="+", help="Image files or folders to process")
     args = parser.parse_args()
 
-    if args.max_size <= 0 or args.target_size <= 0:
+    if args.target_size <= 0 or (args.max_size is not None and args.max_size <= 0):
         emit("error", args.json, message="Max size and target size must be positive integers.")
         return 1
+
+    max_size = args.max_size if args.max_size is not None else args.target_size
 
     identify_bin = find_tool("identify")
     mogrify_bin = find_tool("mogrify")
@@ -131,7 +133,7 @@ def main():
     elif total == 1:
         base_dir = os.path.dirname(image_paths[0])
 
-    emit("start", args.json, total=total, max_size=args.max_size, target_size=args.target_size, message=f"Found {total} image(s) to check.")
+    emit("start", args.json, total=total, max_size=max_size, target_size=args.target_size, message=f"Found {total} image(s) to check.")
 
     large_count = 0
     resized_count = 0
@@ -156,7 +158,7 @@ def main():
             )
             continue
 
-        if width > args.max_size or height > args.max_size:
+        if width > max_size or height > max_size:
             large_count += 1
             ok, err = resize_image(mogrify_bin, path, args.target_size)
             if ok:
@@ -204,7 +206,7 @@ def main():
                 path=path,
                 old_width=width,
                 old_height=height,
-                message=f"{display_name}: {width}×{height} (within {args.max_size}px, skipped)",
+                message=f"{display_name}: {width}×{height} (within {max_size}px, skipped)",
             )
 
     emit(

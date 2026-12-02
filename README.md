@@ -2,11 +2,15 @@
 
 A lightweight, native macOS SwiftUI utility for batch-resizing large images in-place using drag-and-drop and ImageMagick.
 
+<p align="center">
+  <img src="Resources/screenshot.png" alt="Image Resizer for macOS" width="520" />
+</p>
+
 ## Features
 
 - **Drag & Drop Support**: Drop individual images or entire folders onto the app window—or directly onto `ImageResizer.app` in Finder or the Dock. Folders are scanned recursively (skipping hidden files and folders).
 - **Separate Max Size & Target Size Controls**:
-  - **Max Size**: Only images whose width or height exceeds this pixel threshold are resized; smaller images are left untouched.
+  - **Max Size (Optional)**: Empty by default (defaults to **Target Size**). When set, only images whose width or height exceeds this pixel threshold are resized; smaller images are left untouched.
   - **Target Size**: Resizes matching images to fit within the target bounding box while preserving aspect ratio (`mogrify -resize {TARGET}x{TARGET}>`).
   - Both values are persisted across launches.
 - **Quick Target Size Presets**: One-click menu for `1024px`, `1376px`, `1920px`, `2560px`, `3840px`, `5120px`, and `5504px` (updates **Target Size** only).
@@ -25,7 +29,7 @@ A lightweight, native macOS SwiftUI utility for batch-resizing large images in-p
 ## Usage
 
 1. Open `ImageResizer.app` (optionally move it to `/Applications`).
-2. Set your desired **Max Size** and **Target Size** in pixels (or choose a **Target Size** from **Presets**).
+2. Set your desired **Target Size** in pixels (or choose one from **Presets**), and optionally set a **Max Size** threshold.
 3. Drag and drop images or folders into the drop zone, or click **Choose Files or Folders…**.
 4. Review the resized, skipped, and failed results in the live log.
 
@@ -52,6 +56,7 @@ ImageResizer/
 │   ├── Info.plist            # App bundle metadata & document types
 │   ├── resize_images.py      # Bundled ImageMagick resize script
 │   ├── AppIconSource.png     # Active 1024×1024 app icon artwork
+│   ├── screenshot.png        # App screenshot for README
 │   └── IconVariants/         # Alternative icon designs
 ├── Scripts/
 │   └── generate_icon.swift   # macOS squircle iconset generator
