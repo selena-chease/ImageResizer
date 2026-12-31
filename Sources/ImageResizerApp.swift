@@ -4,10 +4,95 @@ import UniformTypeIdentifiers
 
 // MARK: - Models
 
+enum ToolMode: String, CaseIterable, Identifiable {
+    case resize
+    case crop
+    case convert
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .resize: return "Resize"
+        case .crop: return "Crop"
+        case .convert: return "Convert"
+        }
+    }
+
+    var pastTense: String {
+        switch self {
+        case .resize: return "Resized"
+        case .crop: return "Cropped"
+        case .convert: return "Converted"
+        }
+    }
+
+    var summary: String {
+        switch self {
+        case .resize: return "Resize images larger than Max Size down to Target Size in-place."
+        case .crop: return "Crop images to an aspect ratio in-place, keeping the center."
+        case .convert: return "Save a high-quality copy in another format, keeping Finder tags."
+        }
+    }
+
+    var supportedFormats: String {
+        switch self {
+        case .resize, .crop: return "JPG, PNG, WebP, GIF, TIFF, BMP"
+        case .convert: return "JPG, PNG, WebP, HEIC, AVIF, GIF, TIFF, BMP"
+        }
+    }
+
+    var contentTypes: [UTType] {
+        let common: [UTType] = [.jpeg, .png, .webP, .gif, .tiff, .bmp, .folder]
+        guard self == .convert else { return common }
+        return common + [.heic, .heif] + [UTType("public.avif")].compactMap { $0 }
+    }
+}
+
+struct AspectRatio: Identifiable, Hashable {
+    let value: String
+    let label: String
+
+    var id: String { value }
+
+    init(_ value: String, label: String? = nil) {
+        self.value = value
+        self.label = label ?? value
+    }
+
+    static let square = [AspectRatio("1:1", label: "1:1 (Square)")]
+    static let landscape = ["5:4", "4:3", "3:2", "16:10", "16:9", "2:1", "21:9"].map { AspectRatio($0) }
+        + [AspectRatio("43:24", label: "5504×3072 (43:24)")]
+    static let portrait = ["4:5", "3:4", "2:3", "10:16", "9:16"].map { AspectRatio($0) }
+}
+
+enum OutputFormat: String, CaseIterable, Identifiable {
+    case jpeg, png, webp, heic, avif, tiff, gif, bmp
+
+    var id: Self { self }
+
+    var label: String {
+        self == .webp ? "WebP" : rawValue.uppercased()
+    }
+
+    var detail: String {
+        switch self {
+        case .jpeg: return "Quality 95 · transparency becomes white"
+        case .png: return "Lossless · keeps transparency"
+        case .webp: return "Quality 95 · keeps transparency"
+        case .heic: return "Quality 95 · keeps transparency"
+        case .avif: return "Quality 90 · keeps transparency"
+        case .tiff: return "Lossless · keeps transparency"
+        case .gif: return "Limited to 256 colors"
+        case .bmp: return "Uncompressed · transparency becomes white"
+        }
+    }
+}
+
 struct LogEntry: Identifiable, Hashable {
     enum Kind: String {
         case info
-        case resized
+        case processed
         case skipped
         case failed
     }
@@ -25,7 +110,7 @@ struct ScriptEvent: Decodable {
     let status: String?
     let name: String?
     let path: String?
-    let resized: Int?
+    let processed: Int?
     let skipped: Int?
     let failed: Int?
     let message: String?
@@ -37,6 +122,9 @@ struct ScriptEvent: Decodable {
 final class ResizerViewModel: ObservableObject {
     static let shared = ResizerViewModel()
 
+    @AppStorage("toolMode") var mode: ToolMode = .resize
+    @AppStorage("cropAspect") var cropAspect: String = "16:9"
+    @AppStorage("convertFormat") var convertFormat: OutputFormat = .jpeg
     @AppStorage("maxSizeText") var maxSizeText: String = ""
     @AppStorage("targetSizeText") var targetSizeText: String = "1376"
     @AppStorage("showSkipped") var showSkipped: Bool = true
@@ -45,12 +133,14 @@ final class ResizerViewModel: ObservableObject {
     @Published var isDropTargeted: Bool = false
     @Published var totalCount: Int = 0
     @Published var processedCount: Int = 0
-    @Published var resizedCount: Int = 0
+    @Published var successCount: Int = 0
     @Published var skippedCount: Int = 0
     @Published var failedCount: Int = 0
     @Published var currentStatus: String = "Ready"
     @Published var errorBanner: String?
     @Published var logs: [LogEntry] = []
+    /// The mode of the job whose results are shown, which may differ from the selected tab.
+    @Published private(set) var jobMode: ToolMode = .resize
 
     private var activeProcess: Process?
 
@@ -77,6 +167,10 @@ final class ResizerViewModel: ObservableObject {
         isMaxSizeValid && targetSize != nil
     }
 
+    var canProcess: Bool {
+        mode != .resize || hasValidSizes
+    }
+
     var filteredLogs: [LogEntry] {
         if showSkipped {
             return logs
@@ -97,7 +191,7 @@ final class ResizerViewModel: ObservableObject {
         logs.removeAll()
         totalCount = 0
         processedCount = 0
-        resizedCount = 0
+        successCount = 0
         skippedCount = 0
         failedCount = 0
         errorBanner = nil
@@ -117,14 +211,12 @@ final class ResizerViewModel: ObservableObject {
 
     func chooseFilesAndFolders() {
         let panel = NSOpenPanel()
-        panel.title = "Choose Images or Folders to Resize"
-        panel.prompt = "Resize"
+        panel.title = "Choose Images or Folders to \(mode.title)"
+        panel.prompt = mode.title
         panel.canChooseFiles = true
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = true
-        panel.allowedContentTypes = [
-            .jpeg, .png, .webP, .gif, .tiff, .bmp, .folder
-        ]
+        panel.allowedContentTypes = mode.contentTypes
         if panel.runModal() == .OK, !panel.urls.isEmpty {
             processURLs(panel.urls)
         }
@@ -133,12 +225,22 @@ final class ResizerViewModel: ObservableObject {
     func processURLs(_ urls: [URL]) {
         guard !urls.isEmpty else { return }
         guard !isProcessing else {
-            errorBanner = "A resize job is already running. Wait for it to finish or cancel it first."
+            errorBanner = "A job is already running. Wait for it to finish or cancel it first."
             return
         }
-        guard isMaxSizeValid, let targetPx = targetSize else {
-            errorBanner = "Please enter a valid positive pixel value for Target Size (and Max Size, if set)."
-            return
+        let modeArgs: [String]
+        switch mode {
+        case .resize:
+            guard isMaxSizeValid, let targetPx = targetSize else {
+                errorBanner = "Please enter a valid positive pixel value for Target Size (and Max Size, if set)."
+                return
+            }
+            modeArgs = ["--target-size", String(targetPx)]
+                + (maxSize.map { ["--max-size", String($0)] } ?? [])
+        case .crop:
+            modeArgs = ["--aspect", cropAspect]
+        case .convert:
+            modeArgs = ["--format", convertFormat.rawValue]
         }
         guard let scriptPath = resolveScriptPath() else {
             errorBanner = "Bundled script 'resize_images.py' could not be found."
@@ -150,10 +252,11 @@ final class ResizerViewModel: ObservableObject {
         }
 
         errorBanner = nil
+        jobMode = mode
         isProcessing = true
         totalCount = 0
         processedCount = 0
-        resizedCount = 0
+        successCount = 0
         skippedCount = 0
         failedCount = 0
         currentStatus = "Scanning files…"
@@ -163,16 +266,7 @@ final class ResizerViewModel: ObservableObject {
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: pythonPath)
-        var scriptArgs = [
-            "-u",
-            scriptPath,
-            "--target-size", String(targetPx),
-            "--json"
-        ]
-        if let maxPx = maxSize {
-            scriptArgs.insert(contentsOf: ["--max-size", String(maxPx)], at: 2)
-        }
-        process.arguments = scriptArgs + filePaths
+        process.arguments = ["-u", scriptPath, "--mode", mode.rawValue, "--json"] + modeArgs + filePaths
 
         var env = ProcessInfo.processInfo.environment
         let extraPaths = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
@@ -242,7 +336,7 @@ final class ResizerViewModel: ObservableObject {
                     self.isProcessing = false
                     if proc.terminationStatus != 0 && self.errorBanner == nil {
                         self.errorBanner = stderrText.isEmpty
-                            ? "Resize script exited with status \(proc.terminationStatus)."
+                            ? "Image script exited with status \(proc.terminationStatus)."
                             : stderrText
                         self.currentStatus = "Failed"
                     } else if self.totalCount == 0 {
@@ -260,7 +354,7 @@ final class ResizerViewModel: ObservableObject {
         } catch {
             activeProcess = nil
             isProcessing = false
-            errorBanner = "Could not start resize script: \(error.localizedDescription)"
+            errorBanner = "Could not start image script: \(error.localizedDescription)"
             currentStatus = "Failed"
         }
     }
@@ -298,9 +392,9 @@ final class ResizerViewModel: ObservableObject {
 
             let kind: LogEntry.Kind
             switch event.status {
-            case "resized":
-                resizedCount += 1
-                kind = .resized
+            case "processed":
+                successCount += 1
+                kind = .processed
             case "skipped":
                 skippedCount += 1
                 kind = .skipped
@@ -313,7 +407,7 @@ final class ResizerViewModel: ObservableObject {
             }
 
         case "summary":
-            if let r = event.resized { resizedCount = r }
+            if let p = event.processed { successCount = p }
             if let s = event.skipped { skippedCount = s }
             if let f = event.failed { failedCount = f }
             if let t = event.total { totalCount = t }
@@ -440,6 +534,7 @@ struct ContentView: View {
 
     var body: some View {
         VStack(spacing: 16) {
+            modePicker
             headerSection
             settingsSection
 
@@ -478,31 +573,106 @@ struct ContentView: View {
         .frame(minWidth: 480, minHeight: 520)
     }
 
+    private var modePicker: some View {
+        Picker("Tool", selection: $vm.mode) {
+            ForEach(ToolMode.allCases) { mode in
+                Text(mode.title).tag(mode)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .disabled(vm.isProcessing)
+    }
+
     private var headerSection: some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Image Resizer")
+                Text("\(vm.mode.title) Images")
                     .font(.title2.weight(.semibold))
-                Text("Resize images larger than Max Size down to Target Size in-place.")
+                Text(vm.mode.summary)
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
             Spacer()
-            Menu {
-                ForEach(presets, id: \.self) { size in
-                    Button("\(size) px") {
-                        vm.applyPreset(size)
+            if vm.mode == .resize {
+                Menu {
+                    ForEach(presets, id: \.self) { size in
+                        Button("\(size) px") {
+                            vm.applyPreset(size)
+                        }
                     }
+                } label: {
+                    Label("Presets", systemImage: "slider.horizontal.3")
                 }
-            } label: {
-                Label("Presets", systemImage: "slider.horizontal.3")
+                .menuStyle(.borderlessButton)
+                .fixedSize()
             }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
         }
     }
 
     private var settingsSection: some View {
+        Group {
+            switch vm.mode {
+            case .resize: resizeSettings
+            case .crop: cropSettings
+            case .convert: convertSettings
+            }
+        }
+        .disabled(vm.isProcessing)
+    }
+
+    private var cropSettings: some View {
+        optionCard(title: "Aspect Ratio", subtitle: "Edges are cut evenly around the center") {
+            Picker("Aspect Ratio", selection: $vm.cropAspect) {
+                Section { ratioOptions(AspectRatio.square) }
+                Section("Landscape") { ratioOptions(AspectRatio.landscape) }
+                Section("Portrait") { ratioOptions(AspectRatio.portrait) }
+            }
+        }
+    }
+
+    private func ratioOptions(_ ratios: [AspectRatio]) -> some View {
+        ForEach(ratios) { ratio in
+            Text(ratio.label).tag(ratio.value)
+        }
+    }
+
+    private var convertSettings: some View {
+        optionCard(title: "Output Format", subtitle: vm.convertFormat.detail) {
+            Picker("Output Format", selection: $vm.convertFormat) {
+                ForEach(OutputFormat.allCases) { format in
+                    Text(format.label).tag(format)
+                }
+            }
+        }
+    }
+
+    private func optionCard<Control: View>(
+        title: String,
+        subtitle: String,
+        @ViewBuilder control: () -> Control
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(.headline)
+            Text(subtitle)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            control()
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .frame(maxWidth: 220, alignment: .leading)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 12))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .strokeBorder(Color.secondary.opacity(0.2), lineWidth: 1)
+        )
+    }
+
+    private var resizeSettings: some View {
         HStack(spacing: 14) {
             sizeInputCard(
                 title: "Max Size",
@@ -519,7 +689,6 @@ struct ContentView: View {
                 isValid: vm.targetSize != nil
             )
         }
-        .disabled(vm.isProcessing)
     }
 
     private func sizeInputCard(
@@ -602,10 +771,10 @@ struct ContentView: View {
                         .foregroundStyle(vm.isDropTargeted ? Color.accentColor : Color.secondary)
                         .symbolEffect(.bounce, value: vm.isDropTargeted)
 
-                    Text(vm.isDropTargeted ? "Release to resize images" : "Drop images or folders here")
+                    Text(vm.isDropTargeted ? "Release to \(vm.mode.title.lowercased()) images" : "Drop images or folders here")
                         .font(.headline)
 
-                    Text("Supports JPG, PNG, WebP, GIF, TIFF, BMP · Folders scanned recursively")
+                    Text("Supports \(vm.mode.supportedFormats) · Folders scanned recursively")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -617,7 +786,7 @@ struct ContentView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.regular)
-                    .disabled(!vm.hasValidSizes)
+                    .disabled(!vm.canProcess)
                     .padding(.top, 4)
                 }
                 .padding(24)
@@ -633,7 +802,7 @@ struct ContentView: View {
     private var resultsSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
-                statPill(label: "Resized", count: vm.resizedCount, color: .green)
+                statPill(label: vm.jobMode.pastTense, count: vm.successCount, color: .green)
                 statPill(label: "Skipped", count: vm.skippedCount, color: .secondary)
                 if vm.failedCount > 0 {
                     statPill(label: "Failed", count: vm.failedCount, color: .red)
@@ -703,7 +872,7 @@ struct ContentView: View {
 
     private func iconName(for kind: LogEntry.Kind) -> String {
         switch kind {
-        case .resized: return "checkmark.circle.fill"
+        case .processed: return "checkmark.circle.fill"
         case .skipped: return "minus.circle"
         case .failed: return "xmark.circle.fill"
         case .info: return "info.circle"
@@ -712,7 +881,7 @@ struct ContentView: View {
 
     private func iconColor(for kind: LogEntry.Kind) -> Color {
         switch kind {
-        case .resized: return .green
+        case .processed: return .green
         case .skipped: return .secondary
         case .failed: return .red
         case .info: return .accentColor
